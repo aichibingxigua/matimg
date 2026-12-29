@@ -31,10 +31,11 @@ def draw_chart(df, metric, title, path, W=1300, H=500):
 
     L, R, T, B = 90, W - 40, 70, H - 90
     d.text((L, 18), title, font=f_t, fill=(30, 30, 30))
+    # y 轴网格 0~1
     for k in range(6):
         y = B - (B - T) * k / 5
         d.line([(L, y), (R, y)], fill=(225, 225, 225))
-        d.text((L - 42, y - 10), "{:.1f}".format(k / 5), font=f_a, fill=(90, 90, 90))
+        d.text((L - 42, y - 10), f"{k / 5:.1f}", font=f_a, fill=(90, 90, 90))
 
     gw = (R - L) / len(imgs)
     bw = gw * 0.78 / len(methods)
@@ -45,17 +46,18 @@ def draw_chart(df, metric, title, path, W=1300, H=500):
             x = x0 + mi * bw
             top = B - (B - T) * v
             d.rectangle([x, top, x + bw * 0.88, B], fill=colors[mi % len(colors)])
-            d.text((x + bw * 0.05, top - 20), "{:.2f}".format(v), font=f_a, fill=(40, 40, 40))
+            d.text((x + bw * 0.05, top - 20), f"{v:.2f}", font=f_a, fill=(40, 40, 40))
         d.text((x0, B + 8), g, font=f_a, fill=(40, 40, 40))
     d.line([(L, B), (R, B)], fill=(80, 80, 80))
     d.text((14, T - 34), metric, font=f_l, fill=(40, 40, 40))
+    # 图例
     lx = L + 10
     for mi, m in enumerate(methods):
         d.rectangle([lx, H - 46, lx + 16, H - 32], fill=colors[mi % len(colors)])
         d.text((lx + 22, H - 50), m, font=f_a, fill=(40, 40, 40))
         lx += 34 + int(len(m) * 10)
     img.save(path)
-    print("[saved] " + str(path))
+    print(f"[saved] {path}")
 
 
 def main():
