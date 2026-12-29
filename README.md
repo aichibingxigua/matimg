@@ -33,6 +33,7 @@
 | `annotate` | 批量加比例尺、文件名、目标轮廓，直接出论文用图 | 标注图 |
 | `xrd` | 两列谱图数据寻峰：峰位、峰高、半高宽、d 值 | 寻峰表、谱图 |
 | `report` | 把目录下所有 CSV 汇总进一个 Excel | 汇总表 |
+| `grain_confidence.py` | 晶粒分割带**置信度**：多组参数投票，自动挑出可疑晶粒交人工复核 | 带置信度的晶粒表、三色标注图、`review/` 复核队列 |
 
 ## 安装
 
@@ -64,9 +65,39 @@ python matimg_analyze.py annotate -i ./images -o ./out --scale 0.25 --contour
 
 # 谱图寻峰
 python matimg_analyze.py xrd -i ./spectra -o ./out
+
+# 晶粒分割 + 置信度（BC 图 / 灰度金相图，不是 IPF、KAM 彩图）
+python grain_confidence.py --img BC.tif --um-per-px 2.667 --min-dist 30 --min-area-um2 3000 --out out_conf
 ```
 
 通用参数：`-i` 输入文件或目录（递归）、`-o` 输出目录、`--scale` 每像素长度、`--unit um|nm|px`、`--method otsu|triangle|multi|adaptive|manual`、`--polarity dark|bright`、`--min-size` 最小目标像素数。
+
+## 置信度：只复核可疑晶粒
+
+阈值分割总有个绕不过去的矛盾：参数调紧，粘连的晶粒合在一起；调松，大的裂成几块。与其猜哪组参数对，不如**让多组参数同时投票**：
+
+```
+同一张图 → 5 组阈值偏移（Otsu ±6 灰度）各分割一次
+         → 用 IoU≥0.5 把各次的晶粒按位置对齐
+         → 某个晶粒被几次判出来 ÷ 总次数 = 置信度
+```
+
+- **置信度 ≥ 0.8（默认）→ 高置信**：换参数也稳定存在，直接进结果
+- **0.4 ≤ 置信度 < 0.8 → 待复核**：忽隐忽现，多半是粘连、过分割或低衬度，裁图丢进 `review/`
+- **置信度 < 0.4 → 低置信**：建议剔除
+
+这样人只需要看十几张裁剪图，而不是整幅图逐个核对。实测在合成晶粒图上，高置信晶粒的中位直径 334 µm、全部晶粒 257 µm，说明被剔掉的多是碎片，统计反而更稳。
+
+关键参数：
+
+| 参数 | 含义 | 默认 |
+| --- | --- | --- |
+| `--thr-offsets` | 相对 Otsu 的灰度偏移组，投票的“参数扰动” | -6 -3 0 3 6 |
+| `--seed-ratios` | 种子点最小间距的倍率组 | 1.0 |
+| `--iou-thr` | 两次结果判为“同一晶粒”的 IoU 门槛 | 0.5 |
+| `--conf-high` / `--conf-low` | 高置信 / 低置信分界 | 0.8 / 0.4 |
+
+**置信度到底意味着什么**：它衡量的是“参数稳健性”，**不等于物理上正确**。它不解决“这到底是不是一个晶粒”的问题，只把人工复核的时间压缩到最可疑的那一小部分。想让置信度更接近真实概率，可以换用带概率输出的分类器（如 `sklearn` 的 `predict_proba`）替代投票。
 
 ## 参数调不好怎么办
 
@@ -87,6 +118,17 @@ out/
   enhance/  *_增强2x.png
   annotate/ *_标注.png
   xrd/      谱图寻峰.xlsx、*_寻峰.png
+```
+
+`grain_confidence.py` 的输出单独一个目录：
+
+```
+out_conf/
+  grain_conf.csv                 晶粒清单（含置信度、等级）
+  grain_conf_统计.xlsx            汇总 / 全部 / 高置信 / 待复核
+  grain_conf_overlay.png         绿=高置信、黄=待复核、红=低置信
+  grain_conf_尺寸与置信度.png      全量与高置信的尺寸分布对比
+  review/                        待复核晶粒裁剪图 + 复核清单.csv
 ```
 
 所有长度已按 `--scale` 换算为 µm（或 nm）。
