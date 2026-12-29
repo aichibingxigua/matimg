@@ -1,0 +1,55 @@
+name: build-exe
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装依赖
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy scikit-image opencv-python pandas openpyxl matplotlib tifffile imagecodecs pyinstaller
+
+      - name: 打包 exe
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean "材料图像分析.spec"
+
+      - name: 启动自检
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\材料图像分析\材料图像分析.exe" -ArgumentList "--selftest" -PassThru -Wait
+          Write-Host "selftest exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "启动自检失败，退出码 $($p.ExitCode)" }
+
+      - name: 压缩
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\材料图像分析" -DestinationPath "MatImg-win64.zip" -Force
+          Get-Item "MatImg-win64.zip" | Select-Object Name, Length
+
+      - name: 上传到 Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notlike "v*") { $tag = "v1.2.0" }
+          gh release upload $tag "MatImg-win64.zip" --clobber
+          gh release view $tag --json assets --jq '.assets[].name'
