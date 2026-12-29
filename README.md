@@ -33,7 +33,9 @@
 | `annotate` | 批量加比例尺、文件名、目标轮廓，直接出论文用图 | 标注图 |
 | `xrd` | 两列谱图数据寻峰：峰位、峰高、半高宽、d 值 | 寻峰表、谱图 |
 | `report` | 把目录下所有 CSV 汇总进一个 Excel | 汇总表 |
-| `grain_confidence.py` | 晶粒分割带**置信度**：多组参数投票，自动挑出可疑晶粒交人工复核 | 带置信度的晶粒表、三色标注图、`review/` 复核队列 |
+| `grain_confidence.py` | 晶粒分割带**置信度**：多组参数投票，自动挑出可疑晶粒交人工复核 | 带置信度的晶粒表、三色标注图、`复核拼图.png`、`review/` 复核队列 |
+| `ipf_grain.py` | EBSD **IPF 取向成像彩图**按晶界线分割晶粒 + 置信度；可给 ASTM 晶粒度 | 晶粒清单、统计表（含「人工复核」sheet）、编号标注图、复核拼图、`review/` |
+| `kam_analyze.py` | EBSD **KAM 伪彩图**图像层定量：色相→0–1 相对指数、分区面积分数、高 KAM 连通区、晶界细线骨架长度 | KAM 统计表、分布图、分档标注图、高区清单 |
 
 ## 安装
 
@@ -68,6 +70,12 @@ python matimg_analyze.py xrd -i ./spectra -o ./out
 
 # 晶粒分割 + 置信度（BC 图 / 灰度金相图，不是 IPF、KAM 彩图）
 python grain_confidence.py --img BC.tif --um-per-px 2.667 --min-dist 30 --min-area-um2 3000 --out out_conf
+
+# EBSD IPF 取向成像彩图：按晶界分割晶粒 + 置信度（--um-per-px 由 Step 与 Grid 反算）
+python ipf_grain.py --img ipf1.jpg --um-per-px 2.5 --out out_ipf
+
+# EBSD KAM 伪彩图：图像层定量（伪彩图无取向数值，不能换算成度数）
+python kam_analyze.py --img kam.jpg --um-per-px 2.5 --out out_kam
 ```
 
 通用参数：`-i` 输入文件或目录（递归）、`-o` 输出目录、`--scale` 每像素长度、`--unit um|nm|px`、`--method otsu|triangle|multi|adaptive|manual`、`--polarity dark|bright`、`--min-size` 最小目标像素数。
@@ -99,6 +107,15 @@ python grain_confidence.py --img BC.tif --um-per-px 2.667 --min-dist 30 --min-ar
 
 **置信度到底意味着什么**：它衡量的是“参数稳健性”，**不等于物理上正确**。它不解决“这到底是不是一个晶粒”的问题，只把人工复核的时间压缩到最可疑的那一小部分。想让置信度更接近真实概率，可以换用带概率输出的分类器（如 `sklearn` 的 `predict_proba`）替代投票。
 
+## 复核怎么交给人：拼图 + 单独一张表
+
+低置信项不是丢给人一堆碎图，而是整理成「一眼能看、一眼能填」的两件东西：
+
+- **复核拼图 `*_复核拼图.png`**：所有待复核/低置信对象逐个裁出，一行 4 张拼成一张图，每张上方标 `编号 · 置信度 · 直径`。裁剪时边距取 0.6 倍目标尺寸（至少 30 px）保留上下文，并用红框描出候选轮廓，避免裁成一条缝看不清。
+- **人工复核表**：Excel 里单独一个「人工复核」sheet（同时另存 `review/复核清单.csv`），列出编号、置信度、等级、直径、面积、质心、裁剪图文件名，末尾留空两列 `人工判断(填:真晶粒/碎块)`、`备注` 由人填写。
+
+这样复核是「看一张拼图 → 在表里勾几下」，不用在整幅图上逐个找。实测在 IPF 图上，29 个候选里 8 个低置信全是贴在晶界线上的细长残片（晶界切角留下的），拼图里红框图一望即知是碎块而非晶粒。
+
 ## 参数调不好怎么办
 
 先看 `out/size/figs/*_mask.png`，白色就是被判为目标的区域：
@@ -125,10 +142,28 @@ out/
 ```
 out_conf/
   grain_conf.csv                 晶粒清单（含置信度、等级）
-  grain_conf_统计.xlsx            汇总 / 全部 / 高置信 / 待复核
+  grain_conf_统计.xlsx            汇总 / 全部 / 高置信 / 待复核 / 人工复核
   grain_conf_overlay.png         绿=高置信、黄=待复核、红=低置信
   grain_conf_尺寸与置信度.png      全量与高置信的尺寸分布对比
-  review/                        待复核晶粒裁剪图 + 复核清单.csv
+  grain_conf_复核拼图.png         待复核对象裁剪拼图（一行 4 张，带编号与置信度）
+  review/                        每个待复核对象的裁剪图 + 复核清单.csv（留空人工判断列）
+```
+
+`ipf_grain.py` / `kam_analyze.py` 的输出：
+
+```
+out_ipf/
+  ipf晶粒清单.csv                 逐个晶粒（含置信度、等级、长短轴比、贴边标记）
+  ipf晶粒统计.xlsx                汇总 / 晶粒清单 / 高置信 / 人工复核
+  ipf晶粒标注.png                 绿=高置信、黄=待复核、红=低置信，标「编号·直径µm」
+  ipf晶粒尺寸分布.png              直方图 + 累积曲线（D50）
+  ipf_复核拼图.png                低置信对象裁剪拼图
+  review/                         裁剪图 + 复核清单.csv
+out_kam/
+  kam_统计.xlsx                   汇总 / 高KAM区域
+  kam_分布.png                    相对指数直方图
+  kam_分档标注.png                低/中/高 KAM 三色分档图
+  kam_高区清单.csv                 高 KAM 连通区清单（面积、等效直径、质心）
 ```
 
 所有长度已按 `--scale` 换算为 µm（或 nm）。
@@ -137,7 +172,7 @@ out_conf/
 
 - 阈值分割假定目标与基体存在灰度差；亮暗不均的晶粒建议先增强，或改用机器学习分割（如 Fiji 的 Trainable Weka Segmentation）。
 - 超分只提升边缘锐度，不产生真实分辨率，不能当作"更高倍率"的证据。
-- EBSD 取向统计（IPF、KAM、织构）需要原始取向数据文件（.ctf/.ang/.h5oina），本工具只处理结果图的图像层指标。
+- EBSD 取向统计（IPF、KAM、织构）需要原始取向数据文件（.ctf/.ang/.h5oina）才能给出真实取向差度数。`ipf_grain.py` / `kam_analyze.py` 只处理**导出的结果图**，给的是图像层指标（晶粒尺寸、KAM 相对指数），不能替代从原始数据算真值。
 
 ## 相关开源项目
 

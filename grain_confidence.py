@@ -213,24 +213,75 @@ def draw_overlay(rgb: np.ndarray, labels: np.ndarray, df: pd.DataFrame) -> np.nd
     return vis
 
 
-def export_review(rgb: np.ndarray, df: pd.DataFrame, out_dir: Path) -> int:
-    """把待复核/低置信晶粒裁出来，形成人工复核队列。"""
+def build_review_sheet(crops, out_png: Path, ncol: int = 4, cell: int = 320):
+    """把复核裁剪图拼成一张图（一行 ncol 张），每张上方写 编号·置信度·直径。"""
+    if not crops:
+        return None
+    nrow = int(np.ceil(len(crops) / ncol))
+    sheet = np.full((nrow * cell, ncol * (cell + 10), 3), 255, dtype=np.uint8)
+    for i, (row, crop, _fn) in enumerate(crops):
+        r_, c_ = divmod(i, ncol)
+        hh, ww = crop.shape[:2]
+        s = min((cell - 34) / max(hh, 1), (cell - 14) / max(ww, 1))
+        small = cv2.resize(crop, (max(int(ww * s), 1), max(int(hh * s), 1)),
+                           interpolation=cv2.INTER_AREA)
+        if small.ndim == 2:
+            small = cv2.cvtColor(small, cv2.COLOR_GRAY2BGR)
+        oy = r_ * cell + 26
+        ox = c_ * (cell + 10) + (cell - small.shape[1]) // 2
+        sheet[oy:oy + small.shape[0], ox:ox + small.shape[1]] = small
+        cap = f'{int(row["编号"])}  {float(row["置信度"]):g}  {float(row["等效直径_um"]):.0f}um'
+        cv2.putText(sheet, cap, (c_ * (cell + 10) + 6, r_ * cell + 18),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 0, 0), 1, cv2.LINE_AA)
+    imwrite(out_png, sheet)
+    return out_png
+
+
+def export_review(rgb: np.ndarray, df: pd.DataFrame, labels: np.ndarray, out_dir: Path):
+    """把待复核/低置信晶粒裁出来 → 人工复核队列 + 复核拼图 + 复核表。
+
+    裁剪图留足上下文（边距 0.6 倍晶粒尺寸、至少 30 px）并描出候选轮廓，
+    这样人一眼能看出“说的是哪一块”，而不是拿到一条缝。
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
+    for old in out_dir.glob("复核_*_置信*.png"):   # 清掉上一轮残留
+        old.unlink()
     h, w = rgb.shape[:2]
-    n = 0
+    crops = []
     for _, row in df.iterrows():
         if row["等级"] == "高置信":
             continue
         y0, x0, y1, x1 = row["bbox"]
-        m = max(int(0.15 * max(y1 - y0, x1 - x0)), 12)
+        gid = int(row["编号"])
+        m = max(int(0.6 * max(y1 - y0, x1 - x0)), 30)
         ys, xs = max(y0 - m, 0), max(x0 - m, 0)
         ye, xe = min(y1 + m, h), min(x1 + m, w)
-        crop = rgb[ys:ye, xs:xe]
-        conf = float(row["置信度"])
-        name = f'复核_{int(row["编号"]):03d}_置信{conf:.2f}.png'
+        crop = rgb[ys:ye, xs:xe].copy()
+        if crop.ndim == 2:
+            crop = cv2.cvtColor(crop, cv2.COLOR_GRAY2BGR)
+        mask = (labels[ys:ye, xs:xe] == gid).astype(np.uint8)
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(crop, cnts, -1, COLORS["低置信"], 2)
+        name = f'复核_{gid:03d}_置信{float(row["置信度"]):.2f}.png'
         imwrite(out_dir / name, crop)
-        n += 1
-    return n
+        crops.append((row, crop, name))
+
+    tbl = None
+    if crops:
+        build_review_sheet(crops, out_dir.parent / "grain_conf_复核拼图.png")
+        tbl = pd.DataFrame({
+            "编号": [int(r["编号"]) for r, _c, _f in crops],
+            "置信度": [float(r["置信度"]) for r, _c, _f in crops],
+            "等级": [r["等级"] for r, _c, _f in crops],
+            "等效直径_um": [r["等效直径_um"] for r, _c, _f in crops],
+            "质心x_px": [r["质心x_px"] for r, _c, _f in crops],
+            "质心y_px": [r["质心y_px"] for r, _c, _f in crops],
+            "裁剪图文件": [f for _r, _c, f in crops],
+            "人工判断(填:真晶粒/碎块)": "",
+            "备注": "",
+        })
+        tbl.to_csv(out_dir / "复核清单.csv", index=False, encoding="utf-8-sig")
+    return len(crops), tbl
 
 
 def plot_distributions(df: pd.DataFrame, out_png: Path):
@@ -330,10 +381,7 @@ def main():
     ]
     sdf = pd.DataFrame(info, columns=["项目", "数值"])
 
-    n_review = export_review(rgb, df, out / "review")
-    if n_review:
-        df[df["等级"] != "高置信"][["编号", "置信度", "等级", "等效直径_um", "质心x_px", "质心y_px"]] \
-            .to_csv(out / "review" / "复核清单.csv", index=False, encoding="utf-8-sig")
+    n_review, rv_tbl = export_review(rgb, df, base["labels"], out / "review")
 
     imwrite(out / "grain_conf_overlay.png", draw_overlay(rgb, base["labels"], df))
     plot_distributions(df, out / "grain_conf_尺寸与置信度.png")
@@ -343,6 +391,8 @@ def main():
         df_out.to_excel(w, sheet_name="全部", index=False)
         hi.drop(columns=["bbox"]).to_excel(w, sheet_name="高置信", index=False)
         df[df["等级"] != "高置信"].drop(columns=["bbox"]).to_excel(w, sheet_name="待复核", index=False)
+        if rv_tbl is not None:
+            rv_tbl.to_excel(w, sheet_name="人工复核", index=False)
 
     print("\n" + sdf.to_string(index=False))
     print(f"\n[✓] 待复核 {len(rv)} + 低置信 {len(lo)} = {n_review} 张裁剪图 → {out / 'review'}")
