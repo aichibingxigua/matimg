@@ -307,7 +307,7 @@ def plot_distributions(df: pd.DataFrame, out_png: Path):
 
 
 # ---------------------------------------------------------------- 主流程
-def main():
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="晶粒分割置信度版：多参数投票 + 低置信复核队列")
     ap.add_argument("--img", required=True, help="BC 图或灰度金相图（不支持 IPF/KAM 彩图）")
     ap.add_argument("--um-per-px", dest="upp", type=float, required=True)
@@ -324,8 +324,11 @@ def main():
     ap.add_argument("--conf-high", dest="conf_high", type=float, default=0.8)
     ap.add_argument("--conf-low", dest="conf_low", type=float, default=0.4)
     ap.add_argument("--out", default="out_conf")
-    a = ap.parse_args()
+    return ap
 
+
+def run(a) -> dict:
+    """执行一次分析，返回汇总 dict（供 GUI 取关键数字）。"""
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     rgb = crop_bottom_bar(imread(a.img))
     gray = cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY)
@@ -397,6 +400,11 @@ def main():
     print("\n" + sdf.to_string(index=False))
     print(f"\n[✓] 待复核 {len(rv)} + 低置信 {len(lo)} = {n_review} 张裁剪图 → {out / 'review'}")
     print(f"[✓] {out / 'grain_conf_统计.xlsx'}")
+    return {row[0]: row[1] for row in info}
+
+
+def main():
+    run(build_parser().parse_args())
 
 
 if __name__ == "__main__":

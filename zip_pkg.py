@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""把 dist_clean 里的程序目录 + 使用说明打成可分发的 zip（UTF-8 文件名，资源管理器解压不乱码）"""
+"""把 dist 里的程序目录 + 使用说明打成可分发的 zip（UTF-8 文件名，资源管理器解压不乱码）"""
 import os
 import zipfile
 from pathlib import Path
 
-BASE = Path(r"C:\Users\qianx\Doubao\chats\2026-12-15\new-chat-1\matimg")
-SRC = BASE / "dist_clean" / "材料图像分析"
+BASE = Path(__file__).resolve().parent
+SRC = BASE / "dist" / "材料图像分析"
 DOC = BASE / "使用说明.txt"
 OUT = BASE / "MatImg-win64.zip"
 

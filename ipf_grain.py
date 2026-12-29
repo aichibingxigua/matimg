@@ -125,7 +125,7 @@ def iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 COLORS = {"高置信": (0, 170, 0), "待复核": (0, 200, 255), "低置信": (0, 0, 220)}
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="IPF 图按晶界线分割晶粒 + 置信度")
     ap.add_argument("--img", required=True)
     ap.add_argument("--um-per-px", dest="upp", type=float, default=2.5)
@@ -136,8 +136,11 @@ def main():
     ap.add_argument("--conf-high", dest="conf_high", type=float, default=0.8)
     ap.add_argument("--conf-low", dest="conf_low", type=float, default=0.4)
     ap.add_argument("--out", default="out_ipf")
-    a = ap.parse_args()
+    return ap
 
+
+def run(a) -> dict:
+    """执行一次分析，返回汇总 dict（供 GUI 取关键数字）。"""
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     rgb = crop_bottom_bar(imread(a.img))
@@ -331,6 +334,11 @@ def main():
 
     print("\n" + sdf.to_string(index=False))
     print(f"\n[✓] {out / 'ipf晶粒统计.xlsx'}")
+    return {row[0]: row[1] for row in info}
+
+
+def main():
+    run(build_parser().parse_args())
 
 
 if __name__ == "__main__":

@@ -95,7 +95,7 @@ def tier_map(kf: np.ndarray, valid: np.ndarray, hue: np.ndarray) -> np.ndarray:
     return t
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="KAM 伪彩图的图像层定量")
     ap.add_argument("--img", required=True)
     ap.add_argument("--um-per-px", dest="upp", type=float, default=2.5,
@@ -103,8 +103,11 @@ def main():
     ap.add_argument("--min-area-um2", dest="min_area", type=float, default=50.0,
                     help="高 KAM 连通区域的最小面积(um2)，小于此按斑点噪声忽略")
     ap.add_argument("--out", default="out_kam")
-    a = ap.parse_args()
+    return ap
 
+
+def run(a) -> dict:
+    """执行一次分析，返回汇总 dict（供 GUI 取关键数字）。"""
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     rgb = crop_bottom_bar(imread(a.img))
     gray = cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY)
@@ -216,6 +219,11 @@ def main():
 
     print(sdf.to_string(index=False))
     print(f"\n[✓] {out / 'kam_统计.xlsx'}")
+    return {row[0]: row[1] for row in info}
+
+
+def main():
+    run(build_parser().parse_args())
 
 
 if __name__ == "__main__":

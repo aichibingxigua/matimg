@@ -2,8 +2,10 @@
 """
 matimg_gui.py —— 材料显微图像批量分析 图形界面
 
-基于 matimg_analyze.py 的 7 个子命令，提供选文件夹、点按钮的操作方式。
+基于 matimg_analyze.py 的 7 个子命令 + 3 个专用脚本（grain_confidence.py / ipf_grain.py /
+kam_analyze.py），提供选文件夹、点按钮的操作方式。
 打包：pyinstaller --noconfirm --clean --windowed --name 材料图像分析 matimg_gui.py
+（spec 里要补 tcl86t.dll / tk86t.dll / zlib1.dll / libzstd.dll，见 build_matimg.spec）
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-VERSION = "1.0"
+VERSION = "1.2"
 APP_TITLE = "材料图像分析工具"
 
 try:  # 高 DPI 下避免界面发虚
@@ -29,6 +31,20 @@ except Exception:
 
 import matimg_analyze as ma
 
+# 置信度 / EBSD 系列脚本（缺文件时界面仍能启动，只是那几项会提示不可用）
+try:
+    import grain_confidence as gc
+except Exception:  # pragma: no cover
+    gc = None
+try:
+    import ipf_grain as ig
+except Exception:  # pragma: no cover
+    ig = None
+try:
+    import kam_analyze as ka
+except Exception:  # pragma: no cover
+    ka = None
+
 MODES = [
     ("尺寸与分布统计", "size"),
     ("相含量 / 孔隙率", "phase"),
@@ -37,9 +53,15 @@ MODES = [
     ("批量标注出图", "annotate"),
     ("谱图寻峰 (XRD/EDS)", "xrd"),
     ("汇总 CSV 到 Excel", "report"),
+    ("晶粒·置信度（灰度/BC 图）", "conf"),
+    ("晶粒·置信度（EBSD IPF 彩图）", "ipf"),
+    ("KAM 定量（EBSD 伪彩图）", "kam"),
 ]
 LABEL2CMD = dict(MODES)
 SUPERRES = {"不超分": 0, "2 倍": 2, "3 倍": 3, "4 倍": 4}
+IMG_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+# 需要“单图 + 每像素微米 + 置信度阈值”的三种模式，共用一套参数
+CONF_MODES = {"conf", "ipf", "kam"}
 
 HELP_TEXT = {
     "size": "统计颗粒/晶粒数量、面积分数、等效直径、长短轴、圆度、D10/D50/D90，并给出 ASTM E112 平均截距。",
@@ -49,6 +71,9 @@ HELP_TEXT = {
     "annotate": "批量加比例尺、文件名、目标轮廓，直接出论文用图。",
     "xrd": "读取两列谱图数据（XRD/EDS），自动寻峰并给出峰位、峰高、半高宽。",
     "report": "把输出目录下所有 CSV 汇总成一张 Excel。",
+    "conf": "灰度金相/BC 图：多组阈值投票分割晶粒，给每个晶粒一个置信度，低置信项自动裁图进复核队列。",
+    "ipf": "EBSD 取向成像（IPF）彩图：按晶界线分割晶粒，自适应找晶界 + 多阈值投票打置信度，并给出 ASTM 晶粒度。",
+    "kam": "EBSD 的 KAM 伪彩图：色相映射成 0–1 相对指数，统计分区面积分数、高 KAM 连通区与晶界暗线密度（不能换算成度）。",
 }
 
 
@@ -190,6 +215,23 @@ class App:
         self.chk_idx = ttk.Checkbutton(frm_p, text="叠加文件名", variable=self.idx_var)
         self.chk_idx.grid(row=5, column=3, sticky="w", **pad)
 
+        # 置信度相关（仅 conf / ipf / kam 三种模式可改）
+        ttk.Label(frm_p, text="高置信阈值≥：").grid(row=6, column=0, sticky="w", **pad)
+        self.conf_high_var = tk.StringVar(value="0.8")
+        self.e_conf_high = ttk.Entry(frm_p, textvariable=self.conf_high_var, width=10)
+        self.e_conf_high.grid(row=6, column=1, sticky="w", **pad)
+        ttk.Label(frm_p, text="低于此值进复核队列<：").grid(row=6, column=2, sticky="e", **pad)
+        self.conf_low_var = tk.StringVar(value="0.4")
+        self.e_conf_low = ttk.Entry(frm_p, textvariable=self.conf_low_var, width=10)
+        self.e_conf_low.grid(row=6, column=3, sticky="w", **pad)
+
+        ttk.Label(frm_p, text="种子间距(px)：").grid(row=7, column=0, sticky="w", **pad)
+        self.min_dist_var = tk.StringVar(value="30")
+        self.e_min_dist = ttk.Entry(frm_p, textvariable=self.min_dist_var, width=10)
+        self.e_min_dist.grid(row=7, column=1, sticky="w", **pad)
+        ttk.Label(frm_p, text="约等于最小晶粒半径，只对「晶粒·置信度（灰度/BC 图）」生效",
+                  foreground="#777").grid(row=7, column=2, columnspan=2, sticky="w", **pad)
+
         # ---- 操作
         frm_run = ttk.Frame(self.root)
         frm_run.pack(fill="x", padx=12, pady=(6, 4))
@@ -197,6 +239,8 @@ class App:
         self.btn_run.pack(side="left", padx=(0, 8))
         ttk.Button(frm_run, text="打开输出目录",
                    command=self._open_out).pack(side="left", padx=4)
+        ttk.Button(frm_run, text="打开复核拼图",
+                   command=self._open_review).pack(side="left", padx=4)
         ttk.Button(frm_run, text="清空日志",
                    command=self._clear_log).pack(side="left", padx=4)
         self.pb = ttk.Progressbar(frm_run, mode="indeterminate", length=220)
@@ -245,6 +289,22 @@ class App:
         else:
             messagebox.showinfo("提示", "输出目录还不存在，先跑一次分析。")
 
+    def _open_review(self):
+        """打开最近一次输出目录里的复核拼图（没有就说明在哪找）。"""
+        out = Path(self.out_var.get().strip() or "输出")
+        if not out.exists():
+            messagebox.showinfo("提示", "输出目录还不存在，先跑一次带置信度的分析。")
+            return
+        found = sorted(out.rglob("*复核拼图*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if found:
+            os.startfile(str(found[0]))
+        else:
+            messagebox.showinfo(
+                "提示",
+                "当前输出目录里没有复核拼图。\n"
+                "只有「晶粒·置信度（灰度/BC 图）」和「晶粒·置信度（EBSD IPF 彩图）」"
+                "这两种模式会生成它。")
+
     def _clear_log(self):
         self.txt.configure(state="normal")
         self.txt.delete("1.0", "end")
@@ -254,11 +314,16 @@ class App:
         mode = LABEL2CMD[self.mode_var.get()]
         self.lbl_help.configure(text=HELP_TEXT.get(mode, ""))
         is_report = mode == "report"
-        # 通用分割参数
+        is_conf = mode in CONF_MODES
+        # 通用分割参数（report 与三种置信度模式都不需要）
+        base_state = "disabled" if (is_report or is_conf) else "normal"
+        ro_state = "disabled" if (is_report or is_conf) else "readonly"
         for w in (self.e_scale, self.e_min):
-            w.configure(state="disabled" if is_report else "normal")
+            w.configure(state=base_state)
+        # 比例尺对三种置信度模式仍然必填（换算 µm），单独放行
+        self.e_scale.configure(state="disabled" if is_report else "normal")
         for w in (self.cb_unit, self.cb_method, self.cb_pol):
-            w.configure(state="disabled" if is_report else "readonly")
+            w.configure(state=ro_state)
         # 专属参数
         self.e_classes.configure(state="normal" if mode == "phase" else "disabled")
         self.cb_sr.configure(state="readonly" if mode == "enhance" else "disabled")
@@ -266,12 +331,26 @@ class App:
         st = "normal" if mode == "annotate" else "disabled"
         self.chk_contour.configure(state=st)
         self.chk_idx.configure(state=st)
+        # 置信度阈值：conf 与 ipf 用得上，kam 不需要
+        st_conf = "normal" if mode in ("conf", "ipf") else "disabled"
+        self.e_conf_high.configure(state=st_conf)
+        self.e_conf_low.configure(state=st_conf)
+        self.e_min_dist.configure(state="normal" if mode == "conf" else "disabled")
 
     # ---------------------------------------------------------------- 执行
     def _build_cmd(self):
         mode = LABEL2CMD[self.mode_var.get()]
         inp = self.in_var.get().strip()
         out = self.out_var.get().strip() or "输出"
+        if mode in CONF_MODES:
+            cmd = [mode, "--img", inp, "--um-per-px", self.scale_var.get().strip() or "2.5",
+                   "--out", out]
+            if mode in ("conf", "ipf"):
+                cmd += ["--conf-high", self.conf_high_var.get().strip() or "0.8",
+                        "--conf-low", self.conf_low_var.get().strip() or "0.4"]
+            if mode == "conf":
+                cmd += ["--min-dist", self.min_dist_var.get().strip() or "30"]
+            return mode, cmd
         cmd = [mode, "-i", inp, "-o", out]
         if mode != "report":
             cmd += [
@@ -294,6 +373,14 @@ class App:
                     cmd.append("--index")
         return mode, cmd
 
+    @staticmethod
+    def _expand_images(inp: str):
+        """输入既可能是单张图，也可能是一个文件夹；置信度模式一次只处理一张，这里展开成列表。"""
+        p = Path(inp)
+        if p.is_dir():
+            return sorted([f for f in p.iterdir() if f.suffix.lower() in IMG_EXT])
+        return [p]
+
     def run(self):
         if self.running:
             messagebox.showinfo("提示", "正在跑，等这次结束。")
@@ -305,29 +392,58 @@ class App:
         try:
             float(self.scale_var.get().strip() or "1.0")
             int(self.minsize_var.get().strip() or "64")
+            if LABEL2CMD[self.mode_var.get()] in ("conf", "ipf"):
+                float(self.conf_high_var.get().strip() or "0.8")
+                float(self.conf_low_var.get().strip() or "0.4")
+            if LABEL2CMD[self.mode_var.get()] == "conf":
+                int(self.min_dist_var.get().strip() or "30")
         except ValueError:
-            messagebox.showwarning("参数不对", "比例尺和最小面积要填数字。")
+            messagebox.showwarning("参数不对", "比例尺、最小面积、置信度阈值、种子间距都要填数字。")
             return
 
         mode, cmd = self._build_cmd()
-        self.append(f"\n===== 开始：{mode} =====\n")
-        self.append("命令：" + " ".join(cmd) + "\n")
+        self.append(f"\n===== 开始：{self.mode_var.get()} =====\n")
+        self.append("命令：" + " ".join(str(c) for c in cmd) + "\n")
         self.running = True
         self.btn_run.configure(state="disabled")
         self.status.configure(text="运行中…… 大图或超分会比较慢，请勿关闭窗口")
         self.pb.start(12)
-        self.worker = threading.Thread(target=self._work, args=(cmd,), daemon=True)
+        self.worker = threading.Thread(target=self._work, args=(mode, cmd), daemon=True)
         self.worker.start()
 
-    def _work(self, cmd):
+    def _work(self, mode, cmd):
         w = _Writer(self.q)
         old_out, old_err = sys.stdout, sys.stderr
         sys.stdout, sys.stderr = w, w
         try:
-            args = ma.build_parser().parse_args(cmd)
-            Path(args.out).mkdir(parents=True, exist_ok=True)
-            args.func(args)
-            self.q.put(("__ok__", "全部完成"))
+            if mode in CONF_MODES:
+                mod = {"conf": gc, "ipf": ig, "kam": ka}[mode]
+                if mod is None:
+                    raise RuntimeError(
+                        "找不到对应的脚本（grain_confidence.py / ipf_grain.py / kam_analyze.py），"
+                        "请确认它们和本程序在同一目录。")
+                args = mod.build_parser().parse_args(cmd[1:])
+                base_out = Path(args.out)
+                imgs = self._expand_images(args.img)
+                if not imgs:
+                    raise RuntimeError("输入目录里没有可用的图片（png/jpg/tif/bmp）。")
+                for i, img in enumerate(imgs, 1):
+                    self.q.put(f"\n[{i}/{len(imgs)}] {img.name}\n")
+                    args.img = str(img)
+                    # 多图时每张单独一个子目录，避免结果互相覆盖
+                    args.out = str(base_out if len(imgs) == 1 else base_out / img.stem)
+                    Path(args.out).mkdir(parents=True, exist_ok=True)
+                    res = mod.run(args) or {}
+                    hi_n = res.get("高置信数", res.get("高置信晶粒数"))
+                    if hi_n is not None:
+                        self.q.put(f"  → 候选 {res.get('候选晶粒数', res.get('晶粒数'))} 个，"
+                                   f"高置信 {hi_n} 个\n")
+                self.q.put(("__ok__", f"全部完成（{len(imgs)} 张）"))
+            else:
+                args = ma.build_parser().parse_args(cmd)
+                Path(args.out).mkdir(parents=True, exist_ok=True)
+                args.func(args)
+                self.q.put(("__ok__", "全部完成"))
         except SystemExit as e:
             self.q.put(("__err__", f"参数错误（退出码 {e.code}），看上面的提示"))
         except Exception:
