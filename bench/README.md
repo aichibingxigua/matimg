@@ -10,12 +10,13 @@
 
 ## 参照从哪来
 
-IPF 晶粒置信度模块（ipf_grain.py）自己的四阈值投票：取晶粒数居中的那组做基础标签，只保留置信度 ≥ --conf-high（默认 0.8）的对象当参照。
+`ipf_grain.py` 自己的四阈值投票：取晶粒数居中的那组做基础标签，只保留置信度 ≥ `--conf-high`（默认 0.8）的对象当参照。
 **这是银标准，不是金标准**：只能比较「谁更接近工具的判据」，不能宣称绝对准确率。补上人工真值后自动切换：
 
-    python bench/bench_seg.py --imgs a.jpg --upp 2.5 --gt-csv 复核清单.csv --out bench_out
-
-把 复核清单.csv 里「人工判断(填:真晶粒/碎块)」列填上，标成「碎块」的对象会从参照里剔除，precision 立刻变真。
+```powershell
+python bench/bench_seg.py --imgs a.jpg --upp 2.5 --gt-csv 复核清单.csv --out bench_out
+```
+把 `复核清单.csv` 里 `人工判断(填:真晶粒/碎块)` 列填上，标成「碎块」的对象会从参照里剔除，precision 立刻变真。
 
 ## 对比的基线（都允许调参，报各自最好成绩）
 
@@ -27,10 +28,12 @@ IPF 晶粒置信度模块（ipf_grain.py）自己的四阈值投票：取晶粒�
 
 ## 用法
 
-    python bench/bench_seg.py --imgs "ipf1.jpg" "1-Map (1).jpg" --upp 2.5 --out bench_out
+```powershell
+python bench/bench_seg.py --imgs "ipf1.jpg" "1-Map (1).jpg" --upp 2.5 --out bench_out
+```
 
-输出：bench_report.csv（逐图逐方法）、bench_summary.csv/.md（跨图平均）、
-*_overlay.png（各方法边界红线，肉眼核对用）。
+输出：`bench_report.csv`（逐图逐方法）、`bench_summary.csv/.md`（跨图平均）、
+`*_overlay.png`（各方法边界红线，肉眼核对用）。
 
 ## 当前结果（TB6 两张 IPF 图，2026-12-29）
 
@@ -48,6 +51,6 @@ IPF 晶粒置信度模块（ipf_grain.py）自己的四阈值投票：取晶粒�
 ## 下一步（真值到位后重跑）
 
 1. 人工标注 30–50 张（同一视野多视场），每张标出真晶粒数与被误判的碎块 → 得到真 GT。
-2. --gt-csv 接真值，重算并写进 README 顶部「准确率」一栏。
+2. `--gt-csv` 接真值，重算并写进 README 顶部「准确率」一栏。
 3. 加边界 F1（boundary F1）与按尺寸分档的误差表（小 <50 µm / 中 50–200 / 大 >200）。
 4. 再引入 StarDist / Cellpose 这类现成分割模型做第四条基线，别只跟传统算法比。
